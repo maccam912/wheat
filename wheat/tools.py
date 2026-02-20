@@ -18,6 +18,8 @@ import httpx
 
 if TYPE_CHECKING:
     from wheat.memory_store import MemoryStore
+    from wheat.message_sender import MessageSender
+    from wheat.scheduler import Scheduler
     from wheat.tool_registry import ToolRegistry
 
 
@@ -185,7 +187,12 @@ async def web_fetch(url: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-def register_builtin_tools(registry: "ToolRegistry", memory_store: "MemoryStore | None" = None) -> None:
+def register_builtin_tools(
+    registry: "ToolRegistry",
+    memory_store: "MemoryStore | None" = None,
+    scheduler: "Scheduler | None" = None,
+    sender: "MessageSender | None" = None,
+) -> None:
     """Register all built-in tools with the given registry."""
     from wheat.tool_registry import ToolRegistry  # avoid circular
 
@@ -245,3 +252,106 @@ def register_builtin_tools(registry: "ToolRegistry", memory_store: "MemoryStore 
         function=web_fetch,
         needs_llm=True,
     )
+
+    # ── Scheduling tools ──────────────────────────────────────────
+    if scheduler is not None:
+        async def schedule_add(
+            content: str,
+            target: str,
+            run_at: str,
+            interval: str = "",
+            end_date: str = "",
+        ) -> str:
+            """Schedule a message. target: 'agent' or 'human'. run_at: ISO 8601 UTC datetime. interval: e.g. '30m','1h','1d','1w' (optional, makes it recurring). end_date: ISO 8601 UTC when recurring stops (optional)."""
+            from wheat.scheduler import parse_interval
+
+            try:
+                run_dt = datetime.fromisoformat(run_at)
+                if run_dt.tzinfo is None:
+                    run_dt = run_dt.replace(tzinfo=timezone.utc)
+            except ValueError:
+                return f"Error: invalid run_at datetime '{run_at}'. Use ISO 8601 format."
+
+            if target not in ("agent", "human"):
+                return f"Error: target must be 'agent' or 'human', got '{target}'."
+
+            interval_sec = None
+            end_dt = None
+            if interval:
+                interval_sec = parse_interval(interval)
+                if interval_sec is None:
+                    return f"Error: invalid interval '{interval}'. Use e.g. '30m', '1h', '1d', '1w'."
+                if end_date:
+                    try:
+                        end_dt = datetime.fromisoformat(end_date)
+                        if end_dt.tzinfo is None:
+                            end_dt = end_dt.replace(tzinfo=timezone.utc)
+                    except ValueError:
+                        return f"Error: invalid end_date '{end_date}'. Use ISO 8601 format."
+
+            msg_id = scheduler.add(
+                content=content,
+                target=target,
+                run_at=run_dt,
+                interval_seconds=interval_sec,
+                end_at=end_dt,
+            )
+            kind = "recurring" if interval_sec else "one-off"
+            return f"Scheduled {kind} message (ID: {msg_id}) targeting {target} at {run_dt.isoformat()}."
+
+        async def schedule_list(query: str = "") -> str:
+            """List all scheduled messages."""
+            messages = scheduler.list_all()
+            if not messages:
+                return "No scheduled messages."
+            parts = []
+            for m in messages:
+                kind = m.schedule_type
+                if kind == "recurring" and m.interval_seconds:
+                    kind += f" (every {m.interval_seconds}s)"
+                parts.append(
+                    f"- [{m.id}] {m.target} | {kind} | next: {m.next_run_at.isoformat()} | \"{m.content[:60]}\""
+                )
+            return "\n".join(parts)
+
+        async def schedule_delete(message_id: str) -> str:
+            """Delete a scheduled message by its ID."""
+            deleted = scheduler.delete(message_id.strip())
+            if deleted:
+                return f"Deleted scheduled message {message_id}."
+            return f"Scheduled message {message_id} not found."
+
+        registry.register(
+            name="schedule_add",
+            description="Schedule a one-off or recurring message to agent or human",
+            function=schedule_add,
+            needs_llm=True,
+        )
+        registry.register(
+            name="schedule_list",
+            description="List all scheduled messages with IDs and timing",
+            function=schedule_list,
+            needs_llm=True,
+        )
+        registry.register(
+            name="schedule_delete",
+            description="Delete a scheduled message by ID",
+            function=schedule_delete,
+            needs_llm=True,
+        )
+
+    # ── Send message tool ─────────────────────────────────────────
+    if sender is not None:
+        async def send_message(text: str) -> str:
+            """Send a message to the human immediately via the active channel (Telegram or CLI)."""
+            ok = await sender.send_to_human(text)
+            if ok:
+                return "Message sent successfully."
+            return "Failed to send message (no active channel)."
+
+        registry.register(
+            name="send_message",
+            description="Send a message to the human immediately",
+            function=send_message,
+            needs_llm=True,
+        )

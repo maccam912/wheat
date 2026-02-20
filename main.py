@@ -10,7 +10,9 @@ from rich.panel import Panel
 from rich.text import Text
 
 from wheat.memory_store import MemoryStore
+from wheat.message_sender import CliMessageSender
 from wheat.orchestrator import Orchestrator
+from wheat.scheduler import Scheduler
 from wheat.tool_registry import ToolRegistry
 from wheat.tools import register_builtin_tools
 
@@ -37,11 +39,18 @@ async def run_cli() -> None:
 
     # Initialize components
     memory_store = MemoryStore(db_path="memories.db")
+    sender = CliMessageSender(console)
+    scheduler = Scheduler(db_path="memories.db")
     tool_registry = ToolRegistry()
-    register_builtin_tools(tool_registry, memory_store)
+    register_builtin_tools(tool_registry, memory_store, scheduler=scheduler, sender=sender)
     orchestrator = Orchestrator(
         memory_store=memory_store, tool_registry=tool_registry
     )
+    scheduler.set_orchestrator(orchestrator)
+    scheduler.set_sender(sender)
+
+    # Start scheduler background loop
+    scheduler_task = asyncio.create_task(scheduler.start())
 
     mem_count = memory_store.count()
     if mem_count > 0:
@@ -78,6 +87,8 @@ async def run_cli() -> None:
     except KeyboardInterrupt:
         console.print("\n[dim]Goodbye![/dim]")
     finally:
+        scheduler_task.cancel()
+        scheduler.close()
         memory_store.close()
 
 

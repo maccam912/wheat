@@ -68,7 +68,7 @@ class MemoryStore:
     """SQLite + in-memory numpy vector store for semantic memory search."""
 
     def __init__(self, db_path: str = "memories.db") -> None:
-        self.db = sqlite3.connect(db_path)
+        self.db = sqlite3.connect(db_path, check_same_thread=False)
         self._init_schema()
         self._embedder = SentenceTransformer(_EMBEDDING_MODEL)
         # In-memory index for fast search (rebuilt from DB on startup)

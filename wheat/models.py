@@ -140,6 +140,22 @@ class StepResult(BaseModel):
 
 
 @dataclass
+class ScheduledMessage:
+    """A scheduled message (one-off or recurring) targeting the agent or human."""
+
+    id: str
+    content: str
+    target: str  # "agent" or "human"
+    schedule_type: str  # "once" or "recurring"
+    next_run_at: datetime
+    interval_seconds: int | None = None
+    end_at: datetime | None = None
+    created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    last_run_at: datetime | None = None
+    run_count: int = 0
+
+
+@dataclass
 class MemoryContext:
     """What gets injected into the user message when memories match.
 

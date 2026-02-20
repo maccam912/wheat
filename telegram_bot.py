@@ -10,7 +10,9 @@ from telegram import Update
 from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
 
 from wheat.memory_store import MemoryStore
+from wheat.message_sender import TelegramMessageSender
 from wheat.orchestrator import Orchestrator
+from wheat.scheduler import Scheduler
 from wheat.tool_registry import ToolRegistry
 from wheat.tools import register_builtin_tools
 
@@ -23,6 +25,8 @@ logfire.instrument_pydantic_ai()
 # Global orchestrator and memory store
 memory_store: MemoryStore
 orchestrator: Orchestrator
+scheduler: Scheduler
+sender: TelegramMessageSender
 
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -41,6 +45,9 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
     user_input = update.message.text
 
+    # Capture chat_id for proactive messaging
+    sender.set_chat_id(update.message.chat_id)
+
     # Send a "typing..." action
     await update.message.chat.send_action(action="typing")
 
@@ -54,18 +61,25 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
 async def post_init(application: Application) -> None:
     """Initialize orchestrator components on startup."""
-    global memory_store, orchestrator
+    global memory_store, orchestrator, scheduler, sender
     memory_store = MemoryStore(db_path="memories.db")
+    sender = TelegramMessageSender(application.bot)
+    scheduler = Scheduler(db_path="memories.db")
     tool_registry = ToolRegistry()
-    register_builtin_tools(tool_registry, memory_store)
+    register_builtin_tools(tool_registry, memory_store, scheduler=scheduler, sender=sender)
     orchestrator = Orchestrator(
         memory_store=memory_store, tool_registry=tool_registry
     )
+    scheduler.set_orchestrator(orchestrator)
+    scheduler.set_sender(sender)
+    asyncio.create_task(scheduler.start())
 
 
 async def post_shutdown(application: Application) -> None:
     """Cleanup orchestrator components on shutdown."""
-    global memory_store
+    global memory_store, scheduler
+    if scheduler:
+        scheduler.close()
     if memory_store:
         memory_store.close()
 
