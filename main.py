@@ -21,7 +21,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 # ── Logfire tracing ──────────────────────────────────────────────
-logfire.configure()
+logfire.configure(send_to_logfire="if-token-present")
 logfire.instrument_pydantic_ai()
 
 console = Console()

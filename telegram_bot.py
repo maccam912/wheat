@@ -1,6 +1,7 @@
 """Telegram bot entrypoint for the token-miserly agent."""
 
 import asyncio
+import contextlib
 import os
 import sys
 
@@ -19,14 +20,15 @@ from wheat.tools import register_builtin_tools
 load_dotenv()
 
 # ── Logfire tracing ──────────────────────────────────────────────
-logfire.configure()
+logfire.configure(send_to_logfire="if-token-present")
 logfire.instrument_pydantic_ai()
 
 # Global orchestrator and memory store
-memory_store: MemoryStore
-orchestrator: Orchestrator
-scheduler: Scheduler
-sender: TelegramMessageSender
+memory_store: MemoryStore | None = None
+orchestrator: Orchestrator | None = None
+scheduler: Scheduler | None = None
+sender: TelegramMessageSender | None = None
+scheduler_task: asyncio.Task[None] | None = None
 
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -44,6 +46,9 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return
 
     user_input = update.message.text
+    if sender is None or orchestrator is None:
+        await update.message.reply_text("Bot is still initializing. Please try again in a moment.")
+        return
 
     # Capture chat_id for proactive messaging
     sender.set_chat_id(update.message.chat_id)
@@ -61,7 +66,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
 async def post_init(application: Application) -> None:
     """Initialize orchestrator components on startup."""
-    global memory_store, orchestrator, scheduler, sender
+    global memory_store, orchestrator, scheduler, sender, scheduler_task
     memory_store = MemoryStore(db_path="memories.db")
     sender = TelegramMessageSender(application.bot)
     scheduler = Scheduler(db_path="memories.db")
@@ -72,16 +77,23 @@ async def post_init(application: Application) -> None:
     )
     scheduler.set_orchestrator(orchestrator)
     scheduler.set_sender(sender)
-    asyncio.create_task(scheduler.start())
+    scheduler_task = asyncio.create_task(scheduler.start())
 
 
 async def post_shutdown(application: Application) -> None:
     """Cleanup orchestrator components on shutdown."""
-    global memory_store, scheduler
+    global memory_store, scheduler, scheduler_task
+    if scheduler_task and not scheduler_task.done():
+        scheduler_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await scheduler_task
+        scheduler_task = None
     if scheduler:
         scheduler.close()
+        scheduler = None
     if memory_store:
         memory_store.close()
+        memory_store = None
 
 
 def main() -> None:
