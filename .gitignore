@@ -1,0 +1,8 @@
+.logfire
+.env
+*.db
+*.csv
+.pytest_cache
+.venv
+*.pyc
+uv.lock
